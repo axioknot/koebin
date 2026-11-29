@@ -70,6 +70,7 @@ STEAM_NEWS_URL = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
 STEAM_PLAYERS_URL = "https://api.steampowered.com/ISteamUserStats/GetNumberOfCurrentPlayers/v1/"
 STEAM_ACHIEVEMENTS_URL = "https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/"
 STEAM_HISTOGRAM_URL = "https://store.steampowered.com/appreviewhistogram"
+STEAM_CHART_URL = "https://store.steampowered.com/charts/topselling"
 USER_AGENT = "Koebin/0.2 (+https://x.com/axioknot_jp)"
 
 PENDING_KEY = "__pending__"  # state.json 内で「送信に失敗して再送待ち」のレビューを置くキー
@@ -502,6 +503,48 @@ def fetch_current_players(appid, base_url=None):
         return int(resp.get("player_count", 0) or 0)
     except Exception:
         return None
+
+
+def fetch_topselling_chart(base_url=None):
+    """Steam 公式の売上チャート（収益順）から、順位順の appid 配列を取る。
+
+    チャートページの HTML に埋め込まれた JSON（rgItemIDs）を読む。
+    表示テキストの読み取りではない。取れなければ None。
+    """
+    try:
+        url = base_url or STEAM_CHART_URL
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            html_text = resp.read().decode("utf-8", "replace")
+    except Exception:
+        return None
+    text = html_text.replace('\\"', '"')
+    for m in re.finditer(r'"rgItemIDs"\s*:\s*\[(.*?)\]', text, re.S):
+        appids = re.findall(r'"appid"\s*:\s*(\d+)', m.group(1))
+        if len(appids) >= 50:
+            return [int(a) for a in appids]
+    return None
+
+
+def collect_market_titles(config, store, appids):
+    """市場タイトルを収集する（スナップショットと基本情報のみ、通知なし）。
+
+    戻り値は (成功数, 失敗数)。
+    """
+    ok = 0
+    failed = 0
+    for appid in appids:
+        try:
+            _maybe_snapshots(config, store, appid)
+            _maybe_sync_app_metadata(config, store, appid)
+            ok += 1
+        except Exception as e:
+            print(
+                "[警告] 市場タイトル appid={} の収集に失敗しました: {}".format(appid, e),
+                file=sys.stderr,
+            )
+            failed += 1
+    return ok, failed
 
 
 def fetch_app_metadata(appid, base_url=None):

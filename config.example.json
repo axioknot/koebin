@@ -25,7 +25,14 @@
     },
     "events": {
       "enabled": true,
-      "keywords": ["update", "patch", "hotfix", "アップデート", "更新", "修正"],
+      "keywords": [
+        "update",
+        "patch",
+        "hotfix",
+        "アップデート",
+        "更新",
+        "修正"
+      ],
       "version_pattern": true,
       "feed_count": 20
     },
@@ -64,5 +71,9 @@
       "enabled": true,
       "interval_days": 7
     }
+  },
+  "market": {
+    "app_ids": [],
+    "limit": 100
   }
 }

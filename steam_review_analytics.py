@@ -438,6 +438,12 @@ class ReviewStore:
                 data_json TEXT NOT NULL,
                 PRIMARY KEY (appid, ts)
             );
+            CREATE TABLE IF NOT EXISTS chart_history (
+                appid TEXT NOT NULL,
+                taken_at INTEGER NOT NULL,
+                rank INTEGER NOT NULL,
+                PRIMARY KEY (taken_at, appid)
+            );
             CREATE TABLE IF NOT EXISTS monthly_review_stats (
                 appid TEXT NOT NULL,
                 year_month TEXT NOT NULL,
@@ -603,6 +609,30 @@ class ReviewStore:
             (str(appid),),
         ).fetchone()
         return dict(row) if row else None
+
+    def record_chart(self, appids, ts=None):
+        """公式チャートの順位（順序つき appid 配列）を1世代分として記録する。"""
+        ts = int(ts if ts is not None else time.time())
+        self.conn.executemany(
+            "INSERT OR REPLACE INTO chart_history (appid, taken_at, rank)"
+            " VALUES (?, ?, ?)",
+            [(str(a), ts, i + 1) for i, a in enumerate(appids)],
+        )
+        self.conn.commit()
+
+    def chart_generations(self):
+        rows = self.conn.execute(
+            "SELECT DISTINCT taken_at FROM chart_history ORDER BY taken_at DESC"
+        ).fetchall()
+        return [int(r[0]) for r in rows]
+
+    def chart_at(self, taken_at):
+        rows = self.conn.execute(
+            "SELECT appid, rank FROM chart_history WHERE taken_at = ?"
+            " ORDER BY rank",
+            (int(taken_at),),
+        ).fetchall()
+        return {str(r[0]): int(r[1]) for r in rows}
 
     def snapshot_appids(self):
         rows = self.conn.execute(
@@ -1959,3 +1989,133 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+# ---------------------------------------------------------------- 市場観測
+
+def decompose_title(name):
+    """タイトルを客観的な指標に分解する（本題／副題・語数・文字数・数字）。
+
+    「造語かどうか」のような主観分類はしない。区切りは " - " と ": " の
+    最初の出現で、後ろを副題とする。
+    """
+    cleaned = (name or "").replace("™", "").replace("®", "").replace("©", "")
+    cleaned = " ".join(cleaned.split())
+    main, subtitle = cleaned, None
+    for sep in (" - ", " – ", ": "):
+        idx = cleaned.find(sep)
+        if idx > 0:
+            main = cleaned[:idx].strip()
+            subtitle = cleaned[idx + len(sep):].strip() or None
+            break
+    return {
+        "name": cleaned,
+        "main": main,
+        "subtitle": subtitle,
+        "words": len(cleaned.split()) if cleaned else 0,
+        "chars": len(cleaned.replace(" ", "")),
+        "has_digit": any(c.isdigit() for c in cleaned),
+    }
+
+
+def _latest_metadata(store, appid):
+    row = store.conn.execute(
+        "SELECT info_json FROM app_metadata WHERE appid = ?"
+        " ORDER BY ts DESC LIMIT 1",
+        (str(appid),),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        return json.loads(row[0])
+    except (ValueError, TypeError):
+        return None
+
+
+def _first_snapshot(store, appid):
+    row = store.conn.execute(
+        "SELECT * FROM snapshots WHERE appid = ? AND total_reviews IS NOT NULL"
+        " ORDER BY ts ASC LIMIT 1",
+        (str(appid),),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def market_overview(store):
+    """最新の公式チャートと蓄積を重ねた、市場の横断ビューを返す。
+
+    チャート未取り込みなら None。行には順位・前回取り込みとの差・
+    メタデータ（価格・ジャンル・発売日・開発者）・最新スナップショット・
+    レビュー数の伸び（初回→最新）を持たせる。集計には命名と価格帯の分布。
+    """
+    generations = store.chart_generations()
+    if not generations:
+        return None
+    latest_ts = generations[0]
+    ranks = store.chart_at(latest_ts)
+    prev_ranks = store.chart_at(generations[1]) if len(generations) > 1 else {}
+    rows = []
+    for appid, rank in sorted(ranks.items(), key=lambda kv: kv[1]):
+        meta = _latest_metadata(store, appid) or {}
+        snap = store.latest_snapshot(appid) or {}
+        first = _first_snapshot(store, appid) or {}
+        name = meta.get("name")
+        if not name:
+            arow = store.conn.execute(
+                "SELECT name FROM apps WHERE appid = ?", (appid,)
+            ).fetchone()
+            name = arow[0] if arow else None
+        total = snap.get("total_reviews")
+        positive = snap.get("total_positive")
+        growth = None
+        if first and snap and int(snap.get("ts") or 0) - int(first.get("ts") or 0) >= 86400:
+            if first.get("total_reviews") is not None and total is not None:
+                growth = int(total) - int(first["total_reviews"])
+        rows.append({
+            "appid": appid,
+            "rank": rank,
+            "prev_rank": prev_ranks.get(appid),
+            "is_new": appid not in prev_ranks if prev_ranks else False,
+            "name": name,
+            "title": decompose_title(name) if name else None,
+            "price": meta.get("price"),
+            "genres": meta.get("genres") or [],
+            "developers": meta.get("developers") or [],
+            "release_date": meta.get("release_date"),
+            "total_reviews": total,
+            "positive_ratio": (
+                positive / total if total and positive is not None else None
+            ),
+            "growth": growth,
+        })
+    titled = [r["title"] for r in rows if r["title"]]
+    word_counts = sorted(t["words"] for t in titled)
+    bands = {"free": 0, "u1000": 0, "u3000": 0, "u5000": 0, "over": 0, "unknown": 0}
+    for r in rows:
+        price = r.get("price")
+        if not price or price.get("final") is None:
+            bands["unknown"] += 1
+            continue
+        value = int(price["final"]) / 100.0
+        if value <= 0:
+            bands["free"] += 1
+        elif value < 1000:
+            bands["u1000"] += 1
+        elif value < 3000:
+            bands["u3000"] += 1
+        elif value < 5000:
+            bands["u5000"] += 1
+        else:
+            bands["over"] += 1
+    aggregates = {
+        "count": len(rows),
+        "with_subtitle": sum(1 for t in titled if t["subtitle"]),
+        "with_digit": sum(1 for t in titled if t["has_digit"]),
+        "median_words": (
+            word_counts[len(word_counts) // 2] if word_counts else None
+        ),
+        "price_bands": bands,
+        "generations": len(generations),
+        "taken_at": latest_ts,
+    }
+    return {"rows": rows, "aggregates": aggregates}

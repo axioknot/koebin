@@ -34,7 +34,9 @@ from steam_review_notifier import (
     acquire_lock,
     build_notifier,
     check_once,
+    collect_market_titles,
     fetch_reviews_page,
+    fetch_topselling_chart,
     validate_config,
 )
 from steam_review_analytics import (
@@ -44,6 +46,7 @@ from steam_review_analytics import (
     event_comparison,
     export_reviews_csv_text,
     export_snapshots_csv,
+    market_overview,
     open_store,
     snapshot_series,
 )
@@ -353,6 +356,62 @@ def job_collect_check(config_path):
             lock_path.unlink()
         except OSError:
             pass
+
+
+def job_market(config_path):
+    """公式チャートを取り込み、市場タイトルを収集する（通知は出さない）。
+
+    チャートの順位を DB に記録し、対象タイトルを config の market 節へ
+    保存してから、スナップショットと基本情報を集める。
+    """
+    config = _load_validated(config_path, allow_no_notifier=True)
+    if config is None:
+        return False
+    analytics_cfg = config.get("analytics", {}) or {}
+    if not analytics_cfg.get("enabled", True):
+        print("分析が無効になっています。設定で有効にしてください。")
+        return False
+    config_path = Path(config_path)
+    try:
+        store = open_store(config, config_path.parent)
+    except Exception as e:
+        print("[エラー] 分析層のDBを開けませんでした: {}".format(e))
+        return False
+    try:
+        chart = fetch_topselling_chart(
+            base_url=config.get("_chart_base_url")
+        )
+        if not chart:
+            print("[エラー] 公式チャートを取得できませんでした。")
+            return False
+        market_cfg = config.get("market", {}) or {}
+        try:
+            limit = int(market_cfg.get("limit", 100))
+        except (TypeError, ValueError):
+            limit = 100
+        limit = max(1, min(limit, 100))
+        appids = chart[:limit]
+        store.record_chart(appids)
+        raw = load_config_raw(config_path) or {}
+        raw_market = raw.get("market", {}) or {}
+        raw_market["app_ids"] = appids
+        raw["market"] = raw_market
+        save_config(config_path, raw)
+        config["market"] = raw_market
+        print(
+            "公式チャートを取り込みました（{} 件）。市場の記録を集めます。".format(
+                len(appids)
+            )
+        )
+        ok, failed = collect_market_titles(config, store, appids)
+        print(
+            "{} 市場の取り込み完了（収集 {} 件、失敗 {} 件）".format(
+                datetime.now().strftime("%H:%M:%S"), ok, failed
+            )
+        )
+        return failed == 0
+    finally:
+        store.close()
 
 
 def make_backfill_job(sort="recent", max_reviews=None):
@@ -1171,6 +1230,100 @@ class App:
                         '<p class="note">論点の件数はキーワードの一致で数えた目安です。</p>'
                     )
                 parts.append("</section>")
+            # 04 MARKET（市場観測）
+            parts.append(
+                '<section><h2><span class="no">04</span><span class="en">MARKET</span>市場の観測</h2>'
+            )
+            parts.append(
+                '<form method="post" action="{}">'
+                '<button type="submit" class="subtle">公式チャートを取り込む</button></form>'.format(
+                    self.url("/action/market-import")
+                )
+            )
+            market = market_overview(store2)
+            if market is None:
+                parts.append(
+                    '<p class="note">まだチャートを取り込んでいません。取り込むと、Steam 公式の売上チャート（収益順）のタイトルを対象に、市場の記録が貯まり始めます。</p>'
+                )
+            else:
+                agg = market["aggregates"]
+                taken = datetime.fromtimestamp(agg["taken_at"]).strftime("%Y-%m-%d %H:%M")
+                bands = agg["price_bands"]
+                parts.append(
+                    '<p class="note">対象 {} 件（{} 時点のチャート、取り込み {} 回目）。'
+                    "副題のあるタイトル {} 件、数字を含むタイトル {} 件、"
+                    "タイトルの語数の中央値 {}。"
+                    "価格帯：無料 {}／1,000未満 {}／1,000〜2,999 {}／3,000〜4,999 {}／5,000以上 {}／不明 {}。</p>".format(
+                        agg["count"], taken, agg["generations"],
+                        agg["with_subtitle"], agg["with_digit"],
+                        agg["median_words"] if agg["median_words"] is not None else "—",
+                        bands["free"], bands["u1000"], bands["u3000"],
+                        bands["u5000"], bands["over"], bands["unknown"],
+                    )
+                )
+                def price_txt(price):
+                    if not price or price.get("final") is None:
+                        return "—"
+                    value = int(price["final"]) / 100.0
+                    txt = "{} {:,.0f}".format(price.get("currency") or "", value)
+                    if price.get("discount_percent"):
+                        txt += "（-{}%）".format(price["discount_percent"])
+                    return txt
+
+                def rank_delta(row):
+                    if row["prev_rank"] is None:
+                        return "新規" if row["is_new"] else "—"
+                    d = row["prev_rank"] - row["rank"]
+                    if d > 0:
+                        return "▲{}".format(d)
+                    if d < 0:
+                        return "▼{}".format(-d)
+                    return "→"
+
+                mtrs = []
+                for row in market["rows"]:
+                    title = row["title"]
+                    if title:
+                        name_txt = esc(title["main"])
+                        if title["subtitle"]:
+                            name_txt += '<span class="sub">（副題：{}）</span>'.format(
+                                esc(title["subtitle"])
+                            )
+                    else:
+                        name_txt = esc(row["name"] or row["appid"])
+                    ratio = row["positive_ratio"]
+                    growth = row["growth"]
+                    mtrs.append(
+                        "<tr><td class=\"num\">{}</td>"
+                        "<td>{}</td><td>{}</td>"
+                        "<td>{}</td>"
+                        '<td class="num">{}</td><td class="num">{}</td>'
+                        '<td class="num">{}</td>'
+                        "<td>{}</td><td>{}</td></tr>".format(
+                            row["rank"],
+                            rank_delta(row),
+                            name_txt,
+                            price_txt(row["price"]),
+                            "{:,}".format(row["total_reviews"]) if row["total_reviews"] is not None else "—",
+                            "{:.0f}%".format(ratio * 100) if ratio is not None else "—",
+                            ("+{:,}".format(growth) if growth is not None and growth > 0 else ("{:,}".format(growth) if growth is not None else "—")),
+                            esc(row["release_date"] or "—"),
+                            esc("、".join(row["genres"][:2]) or "—"),
+                        )
+                    )
+                parts.append(
+                    "<table><tr><th class=\"num\">順位</th><th>前回比</th>"
+                    "<th>タイトル</th><th>価格</th>"
+                    '<th class="num">レビュー数</th><th class="num">好評率</th>'
+                    '<th class="num">レビューの伸び</th>'
+                    "<th>発売日</th><th>ジャンル</th></tr>{}</table>".format(
+                        "".join(mtrs)
+                    )
+                )
+                parts.append(
+                    '<p class="note">順位は Steam 公式チャート（収益順）です。価格は Steam の表示価格、レビュー数と好評率は手元の記録の最新値、伸びは記録を始めてからの増分です。売上そのものの数字は公式に公開されていないため、ここには出しません。</p>'
+                )
+            parts.append("</section>")
         finally:
             store2.close()
         parts.append(self.footer())
@@ -1369,6 +1522,9 @@ class Handler(BaseHTTPRequestHandler):
                 app.config_path,
             )
             self._redirect(app.url("/"))
+        elif parsed.path == "/action/market-import":
+            app.job.start("市場チャートの取り込み", job_market, app.config_path)
+            self._redirect(app.url("/analysis"))
         elif parsed.path == "/action/digest-send":
             app_id = form.get("app") or ""
             app.job.start(
