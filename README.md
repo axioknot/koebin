@@ -5,7 +5,7 @@ Steamでゲームを販売している開発者向けの、小さな通知ツー
 
 新着通知には、レビューの本文（抜粋）のほかに、おすすめ／おすすめしないの評価、言語、プレイ時間も載ります。週に1回、直近7日間を集計した週次ダイジェストも送れます（コマンドで実行するか、タスクスケジューラ・cron に登録します）。
 
-by Axioknot
+by Axioknot（X：[@axioknot](https://x.com/axioknot)）
 
 ![Discordに届いた新着レビュー通知の例](notification-example.png)
 （Discord への通知の例です。通知の1行目に評価を出します）
