@@ -2091,6 +2091,17 @@ def market_overview(store):
         })
     titled = [r["title"] for r in rows if r["title"]]
     word_counts = sorted(t["words"] for t in titled)
+    if word_counts:
+        mid = len(word_counts) // 2
+        median_words = (
+            word_counts[mid]
+            if len(word_counts) % 2 == 1
+            else (word_counts[mid - 1] + word_counts[mid]) / 2
+        )
+        if median_words == int(median_words):
+            median_words = int(median_words)
+    else:
+        median_words = None
     bands = {"free": 0, "u1000": 0, "u3000": 0, "u5000": 0, "over": 0, "unknown": 0}
     for r in rows:
         price = r.get("price")
@@ -2115,9 +2126,7 @@ def market_overview(store):
         "count": len(rows),
         "with_subtitle": sum(1 for t in titled if t["subtitle"]),
         "with_digit": sum(1 for t in titled if t["has_digit"]),
-        "median_words": (
-            word_counts[len(word_counts) // 2] if word_counts else None
-        ),
+        "median_words": median_words,
         "price_bands": bands,
         "generations": len(generations),
         "taken_at": latest_ts,
