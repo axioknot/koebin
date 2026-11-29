@@ -535,6 +535,13 @@ class TestTranslateDisplay(unittest.TestCase):
         self.assertIsNone(notifier.build_translator({"translate_display": False}))
 
     def test_build_translator_missing_argos(self):
+        # argostranslate が入っている環境では読み飛ばす（前提が成り立たないため）
+        try:
+            import argostranslate  # noqa: F401
+        except ImportError:
+            pass
+        else:
+            self.skipTest("argostranslate が入っている環境では読み飛ばす")
         # この環境に argostranslate は無いので None（リンクで代用）になる
         self.assertIsNone(notifier.build_translator({"translate_display": True}))
 
