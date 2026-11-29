@@ -125,6 +125,27 @@ class MarketOverviewTest(unittest.TestCase):
         self.assertTrue(row333["is_new"])
         self.assertEqual(ov["aggregates"]["price_bands"]["u3000"], 1)
 
+    def test_free_title_counts_as_free(self):
+        self.store.record_chart([444], ts=1000)
+        self.store.record_app_metadata_if_changed(
+            444,
+            {
+                "name": "Free Game",
+                "is_free": True,
+                "developers": [],
+                "publishers": [],
+                "genres": [],
+                "categories": [],
+                "release_date": "2020-01-01",
+                "price": None,
+            },
+            ts=1000,
+        )
+        ov = market_overview(self.store)
+        self.assertEqual(ov["aggregates"]["price_bands"]["free"], 1)
+        self.assertEqual(ov["aggregates"]["price_bands"]["unknown"], 0)
+        self.assertTrue(ov["rows"][0]["is_free"])
+
 
 if __name__ == "__main__":
     unittest.main()

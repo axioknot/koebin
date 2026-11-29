@@ -2079,6 +2079,7 @@ def market_overview(store):
             "name": name,
             "title": decompose_title(name) if name else None,
             "price": meta.get("price"),
+            "is_free": bool(meta.get("is_free")),
             "genres": meta.get("genres") or [],
             "developers": meta.get("developers") or [],
             "release_date": meta.get("release_date"),
@@ -2093,6 +2094,9 @@ def market_overview(store):
     bands = {"free": 0, "u1000": 0, "u3000": 0, "u5000": 0, "over": 0, "unknown": 0}
     for r in rows:
         price = r.get("price")
+        if r.get("is_free") and (not price or price.get("final") is None):
+            bands["free"] += 1
+            continue
         if not price or price.get("final") is None:
             bands["unknown"] += 1
             continue

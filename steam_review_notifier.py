@@ -559,6 +559,7 @@ def fetch_app_metadata(appid, base_url=None):
         po = d.get("price_overview") or {}
         return {
             "name": d.get("name"),
+            "is_free": bool(d.get("is_free")),
             "developers": d.get("developers") or [],
             "publishers": d.get("publishers") or [],
             "genres": [g.get("description") for g in d.get("genres") or []],

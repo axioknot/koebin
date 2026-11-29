@@ -1261,7 +1261,9 @@ class App:
                         bands["u5000"], bands["over"], bands["unknown"],
                     )
                 )
-                def price_txt(price):
+                def price_txt(price, is_free=False):
+                    if is_free and (not price or price.get("final") is None):
+                        return "無料"
                     if not price or price.get("final") is None:
                         return "—"
                     value = int(price["final"]) / 100.0
@@ -1303,7 +1305,7 @@ class App:
                             row["rank"],
                             rank_delta(row),
                             name_txt,
-                            price_txt(row["price"]),
+                            price_txt(row["price"], row.get("is_free")),
                             "{:,}".format(row["total_reviews"]) if row["total_reviews"] is not None else "—",
                             "{:.0f}%".format(ratio * 100) if ratio is not None else "—",
                             ("+{:,}".format(growth) if growth is not None and growth > 0 else ("{:,}".format(growth) if growth is not None else "—")),
