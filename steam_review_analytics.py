@@ -2132,3 +2132,146 @@ def market_overview(store):
         "taken_at": latest_ts,
     }
     return {"rows": rows, "aggregates": aggregates}
+
+
+def weekly_changes(store, app_ids, market_ids, now=None, days=7, config=None):
+    """v2.0 第1段「今週の変化のまとめ」用：直近 days 日の変化を返す。
+
+    監視タイトル（app_ids）については、窓内の出来事、保存されたレビュー
+    件数と低評価件数、レビュー総数の増分と好評率の変化、割引率の変化を、
+    市場のタイトル（market_ids）については、チャート順位の変化と総数の
+    増分を返す。増分と変化は、窓の開始時点で最新のスナップショット（無け
+    れば窓内の最古のもの）と最新のスナップショットの組で計算し、組が作れ
+    ない場合は None にする。材料が無いタイトルは no_material に名前を返す。
+    断定はせず、数字だけを返す。
+    """
+    now = int(now if now is not None else time.time())
+    start = now - days * DAY
+
+    def _pair(appid):
+        """(基準, 最新) のスナップショットの組。作れなければ (None, None)。"""
+        snaps = [
+            s
+            for s in store.iter_snapshots(appid)
+            if s.get("ts") is not None and s["ts"] <= now
+        ]
+        if not snaps:
+            return None, None
+        latest = snaps[-1]
+        if latest["ts"] <= start:
+            return None, None
+        base = None
+        for s in snaps:
+            if s["ts"] <= start:
+                base = s
+        if base is None:
+            base = snaps[0]
+        if base is latest:
+            return None, None
+        return base, latest
+
+    def _total_delta(base, latest):
+        if base is None or latest is None:
+            return None
+        if base.get("total_reviews") is None or latest.get("total_reviews") is None:
+            return None
+        return latest["total_reviews"] - base["total_reviews"]
+
+    def _rate(snap):
+        if snap is None:
+            return None
+        total = snap.get("total_reviews")
+        positive = snap.get("total_positive")
+        if not total or positive is None:
+            return None
+        return positive / total
+
+    titles = []
+    no_material = []
+    for appid in app_ids:
+        name = store.get_app_name(appid) or "App {}".format(appid)
+        events = [
+            {"ts": e["event_ts"], "title": e.get("title") or "", "source": e.get("source") or ""}
+            for e in store.list_events(appid)
+            if start <= e["event_ts"] <= now
+        ]
+        events.sort(key=lambda e: e["ts"])
+        stats = window_stats(store.reviews_between(appid, start, now))
+        base, latest = _pair(appid)
+        total_delta = _total_delta(base, latest)
+        rate_base = _rate(base)
+        rate_now = _rate(latest)
+        discount_base = base.get("discount_percent") if base else None
+        discount_now = latest.get("discount_percent") if latest else None
+        discount_changed = (
+            discount_base is not None
+            and discount_now is not None
+            and discount_base != discount_now
+        )
+        has_material = bool(
+            events
+            or stats["total"] > 0
+            or total_delta is not None
+            or discount_changed
+        )
+        if not has_material:
+            no_material.append(name)
+            continue
+        titles.append(
+            {
+                "appid": str(appid),
+                "name": name,
+                "events": events,
+                "reviews_new": stats["total"],
+                "reviews_down": stats["down"],
+                "total_delta": total_delta,
+                "rate_base": rate_base,
+                "rate_now": rate_now,
+                "discount_base": discount_base if discount_changed else None,
+                "discount_now": discount_now if discount_changed else None,
+            }
+        )
+
+    gens = store.chart_generations()
+    rank_now_by_id = store.chart_at(gens[0]) if gens else {}
+    base_gen = None
+    for g in gens:
+        if g <= start:
+            base_gen = g
+            break
+    if base_gen is None and len(gens) >= 2:
+        base_gen = gens[-1]
+    rank_base_by_id = store.chart_at(base_gen) if base_gen is not None else {}
+    market = []
+    for appid in market_ids:
+        rank_now = rank_now_by_id.get(str(appid))
+        if rank_now is None:
+            continue
+        name = store.get_app_name(appid) or "App {}".format(appid)
+        rank_base = rank_base_by_id.get(str(appid))
+        rank_delta = (
+            (rank_base - rank_now)
+            if (rank_base is not None and base_gen != gens[0])
+            else None
+        )
+        base, latest = _pair(appid)
+        total_delta = _total_delta(base, latest)
+        if rank_delta is None and total_delta is None:
+            no_material.append(name)
+            continue
+        market.append(
+            {
+                "appid": str(appid),
+                "name": name,
+                "rank_now": rank_now,
+                "rank_delta": rank_delta,
+                "total_delta": total_delta,
+            }
+        )
+    market.sort(key=lambda m: m["rank_now"])
+    return {
+        "days": days,
+        "titles": titles,
+        "market": market,
+        "no_material": no_material,
+    }

@@ -49,6 +49,7 @@ from steam_review_analytics import (
     market_overview,
     open_store,
     snapshot_series,
+    weekly_changes,
 )
 
 TEST_MESSAGE = "【テスト通知】こえびん\nこのメッセージが届いていれば、通知設定は正常です。"
@@ -1326,6 +1327,83 @@ class App:
                     '<p class="note">順位は Steam 公式チャート（収益順）です。価格は Steam の表示価格、レビュー数と好評率は手元の記録の最新値、伸びは記録を始めてからの増分です。売上そのものの数字は公式に公開されていないため、ここには出しません。</p>'
                 )
             parts.append("</section>")
+            # 05 SUMMARY（今週の変化のまとめ）
+            parts.append(
+                '<section><h2><span class="no">05</span><span class="en">SUMMARY</span>今週の変化</h2>'
+            )
+            market_ids = [
+                str(a) for a in (config.get("market") or {}).get("app_ids", [])
+            ]
+            changes = weekly_changes(store2, app_ids, market_ids, config=config)
+            lines = []
+            for t in changes["titles"]:
+                lines.append("<h3>{}</h3>".format(esc(t["name"])))
+                items = []
+                for ev in t["events"]:
+                    when = datetime.fromtimestamp(ev["ts"]).strftime("%m/%d")
+                    kind = {"feed": "公式発表", "sale": "セール", "manual": "手動登録"}.get(
+                        ev["source"], "出来事"
+                    )
+                    items.append(
+                        "<li>{}：{}「{}」</li>".format(when, kind, esc(ev["title"]))
+                    )
+                if t["reviews_new"]:
+                    items.append(
+                        "<li>新しいレビュー {} 件（うち低評価 {} 件）</li>".format(
+                            t["reviews_new"], t["reviews_down"]
+                        )
+                    )
+                if t["total_delta"] is not None:
+                    rate_txt = ""
+                    if t["rate_base"] is not None and t["rate_now"] is not None:
+                        rate_txt = "、好評率 {:.0f}% → {:.0f}%".format(
+                            t["rate_base"] * 100, t["rate_now"] * 100
+                        )
+                    items.append(
+                        "<li>レビュー総数 {:+} 件{}</li>".format(
+                            t["total_delta"], rate_txt
+                        )
+                    )
+                if t["discount_now"] is not None:
+                    items.append(
+                        "<li>割引率 {}% → {}%</li>".format(
+                            t["discount_base"], t["discount_now"]
+                        )
+                    )
+                lines.append("<ul>{}</ul>".format("".join(items)))
+            if changes["market"]:
+                lines.append("<h3>市場のタイトル</h3>")
+                mitems = []
+                for m in changes["market"]:
+                    bits = []
+                    if m["rank_delta"] is not None:
+                        if m["rank_delta"] > 0:
+                            bits.append("順位 ▲{}（現在 {} 位）".format(m["rank_delta"], m["rank_now"]))
+                        elif m["rank_delta"] < 0:
+                            bits.append("順位 ▼{}（現在 {} 位）".format(-m["rank_delta"], m["rank_now"]))
+                        else:
+                            bits.append("順位 →（現在 {} 位）".format(m["rank_now"]))
+                    if m["total_delta"] is not None:
+                        bits.append("レビュー総数 {:+} 件".format(m["total_delta"]))
+                    mitems.append(
+                        "<li>{}：{}</li>".format(esc(m["name"]), "、".join(bits))
+                    )
+                lines.append("<ul>{}</ul>".format("".join(mitems)))
+            if lines:
+                parts.append("".join(lines))
+            else:
+                parts.append(
+                    '<p class="note">この7日間に記録された変化はありません。</p>'
+                )
+            if changes["no_material"]:
+                parts.append(
+                    '<p class="note">材料なし：{}</p>'.format(
+                        esc("、".join(changes["no_material"]))
+                    )
+                )
+            parts.append(
+                '<p class="note">直近7日間に手元の記録で確認できた変化です。記録が無い時間帯の動きは分かりません。</p></section>'
+            )
         finally:
             store2.close()
         parts.append(self.footer())
