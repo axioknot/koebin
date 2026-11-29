@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from steam_review_analytics import weekly_changes
+from steam_review_analytics import ReviewStore, weekly_changes
 
 DAY = 86400
 NOW = 1_700_000_000
@@ -142,3 +142,31 @@ class WeeklyChangesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MarketNameResolutionTest(unittest.TestCase):
+    """市場だけのタイトルでも、基本情報の名前で出ること（README 判定の指摘3の回帰）。"""
+
+    def setUp(self):
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = ReviewStore(os.path.join(self.tmp.name, "t.db"))
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_market_name_from_metadata(self):
+        # apps 表には名前が無く、基本情報にだけ名前がある市場のタイトル
+        self.store.record_app_metadata_if_changed(
+            "730", {"name": "Counter-Strike 2"}, ts=NOW - 10 * DAY
+        )
+        self.store.record_chart(["730", "294100"], ts=NOW - 10 * DAY)
+        self.store.record_chart(["294100", "730"], ts=NOW - DAY)
+        self.store.record_snapshot("730", NOW - 10 * DAY, 1000, 800, None)
+        self.store.record_snapshot("730", NOW - DAY, 1100, 880, None)
+        out = weekly_changes(self.store, [], ["730"], now=NOW)
+        self.assertEqual(len(out["market"]), 1)
+        self.assertEqual(out["market"][0]["name"], "Counter-Strike 2")
+        self.assertEqual(out["market"][0]["rank_delta"], -1)

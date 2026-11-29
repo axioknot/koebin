@@ -2134,6 +2134,23 @@ def market_overview(store):
     return {"rows": rows, "aggregates": aggregates}
 
 
+def _display_name(store, appid):
+    """表示名を返す。基本情報（app_metadata）の名前を優先し、無ければ apps 表の名前。
+
+    市場の取り込みは名前を基本情報にだけ保存するため、04 の市場表と同じ
+    補い方にそろえる。どちらにも無ければ None。
+    """
+    name = None
+    if hasattr(store, "conn"):
+        meta = _latest_metadata(store, appid) or {}
+        name = meta.get("name")
+    if not name:
+        getter = getattr(store, "get_app_name", None)
+        if getter is not None:
+            name = getter(appid)
+    return name
+
+
 def weekly_changes(store, app_ids, market_ids, now=None, days=7, config=None):
     """v2.0 第1段「今週の変化のまとめ」用：直近 days 日の変化を返す。
 
@@ -2189,7 +2206,7 @@ def weekly_changes(store, app_ids, market_ids, now=None, days=7, config=None):
     titles = []
     no_material = []
     for appid in app_ids:
-        name = store.get_app_name(appid) or "App {}".format(appid)
+        name = _display_name(store, appid) or "App {}".format(appid)
         events = [
             {"ts": e["event_ts"], "title": e.get("title") or "", "source": e.get("source") or ""}
             for e in store.list_events(appid)
@@ -2247,7 +2264,7 @@ def weekly_changes(store, app_ids, market_ids, now=None, days=7, config=None):
         rank_now = rank_now_by_id.get(str(appid))
         if rank_now is None:
             continue
-        name = store.get_app_name(appid) or "App {}".format(appid)
+        name = _display_name(store, appid) or "App {}".format(appid)
         rank_base = rank_base_by_id.get(str(appid))
         rank_delta = (
             (rank_base - rank_now)
