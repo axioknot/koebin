@@ -5,6 +5,7 @@ weekly_changes を、実ストアと同じ意味論を持つ簡易ストアで�
 """
 import os
 import sys
+import json
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -142,6 +143,89 @@ class WeeklyChangesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ItchioTest(unittest.TestCase):
+    """第2段：itch.io のカウンタ記録と増分（実ストア＋モック応答）。"""
+
+    def setUp(self):
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = ReviewStore(os.path.join(self.tmp.name, "t.db"))
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_record_and_weekly_delta(self):
+        self.store.record_itchio_snapshot(42, "My Game", 1000, 100, 10, ts=NOW - 10 * DAY)
+        self.store.record_itchio_snapshot(42, "My Game", 1250, 130, 12, ts=NOW - DAY)
+        out = weekly_changes(self.store, [], [], now=NOW)
+        self.assertEqual(len(out["itchio"]), 1)
+        g = out["itchio"][0]
+        self.assertEqual(g["title"], "My Game")
+        self.assertEqual(g["views_delta"], 250)
+        self.assertEqual(g["downloads_delta"], 30)
+        self.assertEqual(g["purchases_delta"], 2)
+
+    def test_single_snapshot_no_delta(self):
+        self.store.record_itchio_snapshot(42, "My Game", 1000, 100, 10, ts=NOW - DAY)
+        out = weekly_changes(self.store, [], [], now=NOW)
+        self.assertEqual(out["itchio"], [])
+
+    def test_fetch_and_sync_with_mock(self):
+        import io
+        import urllib.request
+        from unittest import mock
+
+        import steam_review_notifier as notifier
+
+        payload = {
+            "games": [
+                {
+                    "id": 42,
+                    "title": "My Game",
+                    "views_count": 1000,
+                    "downloads_count": 100,
+                    "purchases_count": 10,
+                    "earnings": [],
+                }
+            ]
+        }
+        body = json.dumps(payload).encode("utf-8")
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return body
+
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["auth"] = req.headers.get("Authorization")
+            return Resp()
+
+        config = {"itchio": {"api_key": "KEY123"}}
+        with mock.patch.object(urllib.request, "urlopen", side_effect=fake_urlopen):
+            notifier._maybe_sync_itchio(config, self.store)
+        self.assertEqual(captured["auth"], "Bearer KEY123")
+        self.assertEqual(self.store.itchio_game_ids(), ["42"])
+        # 24時間の間隔内では再取得しない
+        with mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("再取得した")):
+            notifier._maybe_sync_itchio(config, self.store)
+
+    def test_sync_skipped_without_key(self):
+        import steam_review_notifier as notifier
+
+        notifier._maybe_sync_itchio({}, self.store)
+        notifier._maybe_sync_itchio({"itchio": {"api_key": ""}}, self.store)
+        self.assertEqual(self.store.itchio_game_ids(), [])
 
 
 class MarketNameResolutionTest(unittest.TestCase):

@@ -175,6 +175,14 @@ def apply_settings(base_config, form):
     analytics["enabled"] = "analytics_enabled" in form
     config["analytics"] = analytics
 
+    itchio = dict(config.get("itchio") or {})
+    new_key = (form.get("itchio_api_key") or "").strip()
+    if "itchio_clear_key" in form:
+        itchio["api_key"] = ""
+    elif new_key:
+        itchio["api_key"] = new_key
+    config["itchio"] = itchio
+
     if not errors:
         try:
             config = validate_config(config)
@@ -1067,7 +1075,7 @@ class App:
                             (0, 100),
                         ),
                     ]
-                    meta = "実線がレビュー総数、破線が好評率（%）です。縦線は公式発表のあった日です。"
+                    meta = "実線がレビュー総数、破線が好評率（%）です。縦線は、記録された出来事（公式発表・セール・手動登録）のあった日です。"
                 elif metric == "players":
                     series_list = [
                         (
@@ -1075,7 +1083,7 @@ class App:
                             'stroke="#072A7C" stroke-width="2"',
                         )
                     ]
-                    meta = "同時プレイヤー数です。縦線は公式発表のあった日です。"
+                    meta = "同時プレイヤー数です。縦線は、記録された出来事（公式発表・セール・手動登録）のあった日です。"
                 else:
                     series_list = [
                         (
@@ -1083,7 +1091,7 @@ class App:
                             'stroke="#072A7C" stroke-width="2"',
                         )
                     ]
-                    meta = "割引率（%）です。縦線は公式発表のあった日です。"
+                    meta = "割引率（%）です。縦線は、記録された出来事（公式発表・セール・手動登録）のあった日です。"
                 events = []
                 if series:
                     t_lo = min(x["ts"] for x in series)
@@ -1389,6 +1397,21 @@ class App:
                         "<li>{}：{}</li>".format(esc(m["name"]), "、".join(bits))
                     )
                 lines.append("<ul>{}</ul>".format("".join(mitems)))
+            if changes.get("itchio"):
+                lines.append("<h3>itch.io の自分のタイトル</h3>")
+                iitems = []
+                for g in changes["itchio"]:
+                    bits = []
+                    if g["views_delta"] is not None:
+                        bits.append("閲覧 {:+}".format(g["views_delta"]))
+                    if g["downloads_delta"] is not None:
+                        bits.append("ダウンロード {:+}".format(g["downloads_delta"]))
+                    if g["purchases_delta"] is not None:
+                        bits.append("購入 {:+}".format(g["purchases_delta"]))
+                    iitems.append(
+                        "<li>{}：{}</li>".format(esc(g["title"]), "、".join(bits))
+                    )
+                lines.append("<ul>{}</ul>".format("".join(iitems)))
             if lines:
                 parts.append("".join(lines))
             else:
@@ -1421,6 +1444,7 @@ class App:
             parts.append('<ul class="errors">{}</ul>'.format(items))
         label_alert = v.get("label_alert") or {}
         analytics = v.get("analytics") or {}
+        itchio_key_set = bool((v.get("itchio") or {}).get("api_key"))
         app_ids_text = "\n".join(str(a) for a in v.get("app_ids", []))
 
         def checked(flag):
@@ -1452,6 +1476,9 @@ class App:
             '<input type="number" name="label_alert_warn_within" id="f-warn" class="inline-num" value="{}"></div></section>'
             '<section><h2><span class="no">05</span>履歴と分析</h2>'
             '<label class="check"><input type="checkbox" name="analytics_enabled"{}> レビュー履歴の蓄積と分析を使う</label>'
+            '<label class="f" for="f-itchio">itch.io の API キー（自分のタイトルの閲覧数などの記録用。空欄なら変更しません）</label>'
+            '<input type="password" name="itchio_api_key" id="f-itchio" value="" autocomplete="off" placeholder="{}">'
+            '<label class="check"><input type="checkbox" name="itchio_clear_key"> itch.io の API キーを消す</label>'
             '<p class="note" style="margin-top:24px">保存先はこれまでと同じconfig.jsonです。急増アラートのしきい値などの高度な設定は、'
             "この画面では扱いません（config.jsonに手で書いた内容は、ここで保存しても消えません）。"
             "保存の前に、元の内容をconfig.json.bakへ控えます。</p>"
@@ -1469,6 +1496,7 @@ class App:
                 checked(label_alert.get("enabled")),
                 esc(label_alert.get("warn_within", 5)),
                 checked(analytics.get("enabled", True)),
+                "設定済み" if itchio_key_set else "",
             )
         )
         parts.append(self.footer())

@@ -444,6 +444,16 @@ class ReviewStore:
                 rank INTEGER NOT NULL,
                 PRIMARY KEY (taken_at, appid)
             );
+            CREATE TABLE IF NOT EXISTS itchio_snapshots (
+                game_id TEXT NOT NULL,
+                ts INTEGER NOT NULL,
+                title TEXT,
+                views INTEGER,
+                downloads INTEGER,
+                purchases INTEGER,
+                earnings_json TEXT,
+                PRIMARY KEY (game_id, ts)
+            );
             CREATE TABLE IF NOT EXISTS monthly_review_stats (
                 appid TEXT NOT NULL,
                 year_month TEXT NOT NULL,
@@ -633,6 +643,30 @@ class ReviewStore:
             (int(taken_at),),
         ).fetchall()
         return {str(r[0]): int(r[1]) for r in rows}
+
+    def record_itchio_snapshot(self, game_id, title, views, downloads, purchases, earnings_json=None, ts=None):
+        """itch.io の自タイトルの累計カウンタを1回分として記録する。"""
+        ts = int(ts if ts is not None else time.time())
+        self.conn.execute(
+            "INSERT OR REPLACE INTO itchio_snapshots"
+            " (game_id, ts, title, views, downloads, purchases, earnings_json)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (str(game_id), ts, title, views, downloads, purchases, earnings_json),
+        )
+        self.conn.commit()
+
+    def iter_itchio_snapshots(self, game_id):
+        rows = self.conn.execute(
+            "SELECT * FROM itchio_snapshots WHERE game_id = ? ORDER BY ts ASC",
+            (str(game_id),),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def itchio_game_ids(self):
+        rows = self.conn.execute(
+            "SELECT DISTINCT game_id FROM itchio_snapshots ORDER BY game_id"
+        ).fetchall()
+        return [row[0] for row in rows]
 
     def snapshot_appids(self):
         rows = self.conn.execute(
@@ -2286,9 +2320,48 @@ def weekly_changes(store, app_ids, market_ids, now=None, days=7, config=None):
             }
         )
     market.sort(key=lambda m: m["rank_now"])
+
+    itchio = []
+    game_ids_fn = getattr(store, "itchio_game_ids", None)
+    if game_ids_fn is not None:
+        for game_id in game_ids_fn():
+            snaps = [
+                s
+                for s in store.iter_itchio_snapshots(game_id)
+                if s.get("ts") is not None and s["ts"] <= now
+            ]
+            if len(snaps) < 2:
+                continue
+            latest_i = snaps[-1]
+            if latest_i["ts"] <= start:
+                continue
+            base_i = None
+            for s in snaps:
+                if s["ts"] <= start:
+                    base_i = s
+            if base_i is None:
+                base_i = snaps[0]
+            if base_i is latest_i:
+                continue
+
+            def _d(key):
+                if base_i.get(key) is None or latest_i.get(key) is None:
+                    return None
+                return latest_i[key] - base_i[key]
+
+            itchio.append(
+                {
+                    "game_id": str(game_id),
+                    "title": latest_i.get("title") or "Game {}".format(game_id),
+                    "views_delta": _d("views"),
+                    "downloads_delta": _d("downloads"),
+                    "purchases_delta": _d("purchases"),
+                }
+            )
     return {
         "days": days,
         "titles": titles,
         "market": market,
+        "itchio": itchio,
         "no_material": no_material,
     }

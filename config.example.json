@@ -75,5 +75,9 @@
   "market": {
     "app_ids": [],
     "limit": 100
+  },
+  "itchio": {
+    "api_key": "",
+    "enabled": true
   }
 }

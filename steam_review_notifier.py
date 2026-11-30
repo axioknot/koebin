@@ -71,6 +71,7 @@ STEAM_PLAYERS_URL = "https://api.steampowered.com/ISteamUserStats/GetNumberOfCur
 STEAM_ACHIEVEMENTS_URL = "https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/"
 STEAM_HISTOGRAM_URL = "https://store.steampowered.com/appreviewhistogram"
 STEAM_CHART_URL = "https://store.steampowered.com/charts/topselling"
+ITCHIO_GAMES_URL = "https://api.itch.io/profile/games"
 USER_AGENT = "Koebin/0.2 (+https://x.com/axioknot_jp)"
 
 PENDING_KEY = "__pending__"  # state.json 内で「送信に失敗して再送待ち」のレビューを置くキー
@@ -524,6 +525,92 @@ def fetch_topselling_chart(base_url=None):
         if len(appids) >= 50:
             return [int(a) for a in appids]
     return None
+
+
+def fetch_itchio_games(api_key, base_url=None):
+    """itch.io 公式 API で自分のゲームの累計カウンタを取る。失敗時は None。
+
+    認証は公式リファレンスどおり Authorization: Bearer <APIキー>。
+    返すのは id／title／views_count／downloads_count／purchases_count／
+    earnings を持つ辞書のリスト。
+    """
+    try:
+        url = base_url or ITCHIO_GAMES_URL
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "application/json",
+                "Authorization": "Bearer {}".format(api_key),
+            },
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = resp.read().decode("utf-8")
+        data = json.loads(body)
+        games = data.get("games")
+        if not isinstance(games, list):
+            return None
+        out = []
+        for g in games:
+            if not isinstance(g, dict) or g.get("id") is None:
+                continue
+            out.append(
+                {
+                    "id": g.get("id"),
+                    "title": g.get("title"),
+                    "views_count": g.get("views_count"),
+                    "downloads_count": g.get("downloads_count"),
+                    "purchases_count": g.get("purchases_count"),
+                    "earnings": g.get("earnings"),
+                }
+            )
+        return out
+    except Exception:
+        return None
+
+
+ITCHIO_SYNC_INTERVAL_SEC = 24 * 3600  # itch.io のカウンタ確認は1日1回まで
+
+
+def _maybe_sync_itchio(config, store):
+    """itch.io の自タイトルカウンタを記録する（設定に API キーがある場合だけ、1日1回まで）。"""
+    if store is None:
+        return
+    itchio_cfg = config.get("itchio", {}) or {}
+    if itchio_cfg.get("enabled", True) is False:
+        return
+    api_key = itchio_cfg.get("api_key") or ""
+    if not api_key:
+        return
+    try:
+        last = store.get_meta("itchio_sync")
+        now = int(time.time())
+        if last is not None and now - int(last) < ITCHIO_SYNC_INTERVAL_SEC:
+            return
+        games = fetch_itchio_games(
+            api_key, base_url=config.get("_itchio_base_url")
+        )
+        if games is None:
+            return
+        store.set_meta("itchio_sync", now)
+        for g in games:
+            store.record_itchio_snapshot(
+                g["id"],
+                g.get("title"),
+                g.get("views_count"),
+                g.get("downloads_count"),
+                g.get("purchases_count"),
+                earnings_json=json.dumps(g.get("earnings"), ensure_ascii=False)
+                if g.get("earnings") is not None
+                else None,
+                ts=now,
+            )
+        print("[itch.io] 自タイトル {} 件のカウンタを記録しました".format(len(games)))
+    except Exception as e:
+        print(
+            "[警告] itch.io のカウンタ取得に失敗しました: {}".format(e),
+            file=sys.stderr,
+        )
 
 
 def collect_market_titles(config, store, appids):
@@ -1454,6 +1541,7 @@ def check_once(config, state_path, notify, store=None):
         ]
         state[appid] = merged[:200]
         _maybe_surge_alert(config, store, appid, app_name, notify)
+    _maybe_sync_itchio(config, store)
     if not pending:
         state.pop(PENDING_KEY, None)
     save_state(state_path, state)
