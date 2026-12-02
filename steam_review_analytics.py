@@ -967,6 +967,86 @@ def _digest_conclusion(cur, prev):
     return "概ね安定しています（おすすめ率 {:.0f}%）".format(ratio * 100)
 
 
+
+def build_weekly_changes_lines(store, appid, now=None, days=7, config=None):
+    """週次ダイジェスト用の「今週の変化」の行を返す（v3.0 第2段）。
+
+    分析ページの 05 と同じ集計（weekly_changes）から作るため、画面と
+    通知で数字が食い違わない。このタイトルの変化と、itch.io の自分の
+    タイトルの変化を対象にする。出せる変化が無ければ空。
+    設定 analytics.digest.weekly_changes が false のときだけ止まる
+    （初期状態は有効）。1節の行数の上限は10行（設計値）。超えた分は
+    「ほか N 件」として数だけ出す。
+    """
+    analytics_cfg = (config or {}).get("analytics", {}) or {}
+    digest_cfg = analytics_cfg.get("digest", {}) or {}
+    if digest_cfg.get("weekly_changes", True) is False:
+        return []
+    market_ids = [
+        str(a) for a in ((config or {}).get("market") or {}).get("app_ids", [])
+    ]
+    changes = weekly_changes(store, [str(appid)], market_ids, now=now, days=days, config=config)
+    items = []
+    for t in changes["titles"]:
+        for ev in t["events"]:
+            when = _fmt_date(ev["ts"])
+            kind = {"feed": "公式発表", "sale": "セール", "manual": "手動登録"}.get(
+                ev["source"], "出来事"
+            )
+            items.append("{}：{}「{}」".format(when, kind, ev["title"]))
+        if t["reviews_new"]:
+            items.append(
+                "新しいレビュー {} 件（うち低評価 {} 件）".format(
+                    t["reviews_new"], t["reviews_down"]
+                )
+            )
+        if t["total_delta"] is not None:
+            rate_txt = ""
+            if t["rate_base"] is not None and t["rate_now"] is not None:
+                rate_txt = "、好評率 {:.0f}% → {:.0f}%".format(
+                    t["rate_base"] * 100, t["rate_now"] * 100
+                )
+            items.append("レビュー総数 {:+} 件{}".format(t["total_delta"], rate_txt))
+        if t["discount_now"] is not None:
+            items.append(
+                "割引率 {}% → {}%".format(t["discount_base"], t["discount_now"])
+            )
+    for m in changes["market"]:
+        if str(m.get("appid")) != str(appid):
+            continue
+        bits = []
+        if m["rank_delta"] is not None:
+            if m["rank_delta"] > 0:
+                bits.append("順位 ▲{}（現在 {} 位）".format(m["rank_delta"], m["rank_now"]))
+            elif m["rank_delta"] < 0:
+                bits.append("順位 ▼{}（現在 {} 位）".format(-m["rank_delta"], m["rank_now"]))
+            else:
+                bits.append("順位 →（現在 {} 位）".format(m["rank_now"]))
+        if m["total_delta"] is not None:
+            bits.append("レビュー総数 {:+} 件".format(m["total_delta"]))
+        if bits:
+            items.append("市場：{}".format("、".join(bits)))
+    for g in changes["itchio"]:
+        bits = []
+        if g["views_delta"] is not None:
+            bits.append("閲覧 {:+}".format(g["views_delta"]))
+        if g["downloads_delta"] is not None:
+            bits.append("ダウンロード {:+}".format(g["downloads_delta"]))
+        if g["purchases_delta"] is not None:
+            bits.append("購入 {:+}".format(g["purchases_delta"]))
+        if bits:
+            items.append("itch.io「{}」：{}".format(g["title"], "、".join(bits)))
+    if not items:
+        return []
+    limit = 10
+    lines = ["▼ 今週の変化"]
+    for item in items[:limit]:
+        lines.append("・{}".format(item))
+    if len(items) > limit:
+        lines.append("・ほか {} 件の変化があります".format(len(items) - limit))
+    return lines
+
+
 def build_digest_text(store, appid, app_name, now=None, days=7, config=None):
     """週次ダイジェストのテキストを生成する。"""
     now = int(now if now is not None else time.time())
@@ -996,6 +1076,9 @@ def build_digest_text(store, appid, app_name, now=None, days=7, config=None):
             build_event_comparison_lines(
                 store, appid, now=now, days=days, cfg=analytics_cfg.get("events")
             )
+        )
+        lines.extend(
+            build_weekly_changes_lines(store, appid, now=now, days=days, config=config)
         )
         lines.append("https://store.steampowered.com/app/{}/".format(appid))
         return "\n".join(lines)
@@ -1050,6 +1133,9 @@ def build_digest_text(store, appid, app_name, now=None, days=7, config=None):
     events_cfg = ((config or {}).get("analytics", {}) or {}).get("events")
     lines.extend(
         build_event_comparison_lines(store, appid, now=now, days=days, cfg=events_cfg)
+    )
+    lines.extend(
+        build_weekly_changes_lines(store, appid, now=now, days=days, config=config)
     )
     lines.append("https://store.steampowered.com/app/{}/".format(appid))
     return "\n".join(lines)

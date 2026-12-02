@@ -132,3 +132,54 @@ class UpdateRhythmTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DigestWeeklyChangesTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = ReviewStore(os.path.join(self.dir, "r.db"))
+        self.app = "300"
+        self.now = T0 + 90 * DAY
+
+    def tearDown(self):
+        self.store.close()
+
+    def _setup_changes(self):
+        s = self.store
+        s.set_app_name(self.app, "星屑ドリフト")
+        ev_ts = self.now - 2 * DAY
+        s.upsert_event(self.app, "sale-{}-start".format(ev_ts), "セール開始（-50%）", ev_ts, source="sale")
+        s.record_snapshot(self.app, ts=self.now - 8 * DAY, total_reviews=100, total_positive=80, discount_percent=0)
+        s.record_snapshot(self.app, ts=self.now - DAY, total_reviews=150, total_positive=121, discount_percent=50)
+
+    def test_section_appears_in_digest(self):
+        from steam_review_analytics import build_digest_text
+        self._setup_changes()
+        text = build_digest_text(self.store, self.app, "星屑ドリフト", now=self.now, config={"app_ids": [300]})
+        self.assertIn("▼ 今週の変化", text)
+        self.assertIn("レビュー総数 +50 件", text)
+        self.assertIn("割引率 0% → 50%", text)
+        self.assertIn("セール開始（-50%）", text)
+
+    def test_no_section_without_changes(self):
+        from steam_review_analytics import build_digest_text
+        self.store.set_app_name(self.app, "星屑ドリフト")
+        self.store.record_snapshot(self.app, ts=self.now - 30 * DAY, total_reviews=100, total_positive=80)
+        text = build_digest_text(self.store, self.app, "星屑ドリフト", now=self.now, config={"app_ids": [300]})
+        self.assertNotIn("▼ 今週の変化", text)
+
+    def test_section_disabled_by_config(self):
+        from steam_review_analytics import build_digest_text
+        self._setup_changes()
+        cfg = {"app_ids": [300], "analytics": {"digest": {"weekly_changes": False}}}
+        text = build_digest_text(self.store, self.app, "星屑ドリフト", now=self.now, config=cfg)
+        self.assertNotIn("▼ 今週の変化", text)
+
+    def test_itchio_included(self):
+        from steam_review_analytics import build_digest_text
+        self._setup_changes()
+        s = self.store
+        s.record_itchio_snapshot("g1", "自作ゲーム", 100, 10, 1, ts=self.now - 8 * DAY)
+        s.record_itchio_snapshot("g1", "自作ゲーム", 250, 30, 4, ts=self.now - DAY)
+        text = build_digest_text(self.store, self.app, "星屑ドリフト", now=self.now, config={"app_ids": [300]})
+        self.assertIn("itch.io「自作ゲーム」：閲覧 +150、ダウンロード +20、購入 +3", text)

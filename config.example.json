@@ -70,6 +70,9 @@
     "achievements": {
       "enabled": true,
       "interval_days": 7
+    },
+    "digest": {
+      "weekly_changes": true
     }
   },
   "market": {
