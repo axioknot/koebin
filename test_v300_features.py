@@ -224,3 +224,36 @@ class DigestCliDirectRunTest(unittest.TestCase):
                               capture_output=True, text=True, timeout=120)
         self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
         self.assertNotIn("NameError", proc.stderr)
+
+
+class AnalysisPageRenderTest(unittest.TestCase):
+    def test_analysis_page_renders_decision_section(self):
+        import tempfile, os, json
+        d = tempfile.mkdtemp()
+        db = os.path.join(d, "reviews.db")
+        store = ReviewStore(db)
+        app = "100"
+        start = T0 + 10 * DAY
+        end = start + 4 * DAY
+        store.upsert_event(app, "sale-{}-start".format(start), "セール開始（-50%）", start, source="sale")
+        store.upsert_event(app, "sale-{}-end".format(end), "セール終了", end, source="sale")
+        store.record_snapshot(app, ts=start - 2 * DAY, total_reviews=100, total_positive=80, player_count=50)
+        store.record_snapshot(app, ts=start + DAY, total_reviews=150, total_positive=110, player_count=90)
+        store.record_snapshot(app, ts=end + DAY, total_reviews=170, total_positive=120, player_count=60)
+        store.record_chart([100, 200], ts=start + DAY)
+        store.record_chart([200, 100], ts=start + 2 * DAY)
+        base = T0 + 40 * DAY
+        for i, title in enumerate(["Update 1.0", "Update 2.0", "Update 3.0"]):
+            ts = base + (0 if i == 0 else (10 if i == 1 else 30)) * DAY
+            store.upsert_event(app, "ev-{}".format(i), title, ts, source="feed")
+        store.close()
+        cfg = {"app_ids": [100], "analytics": {"enabled": True, "db_file": "reviews.db"},
+               "market": {"app_ids": [100]}}
+        cfg_path = os.path.join(d, "config.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        from koebin_ui import App
+        page = App(cfg_path, "tok").page_analysis()
+        self.assertIn("判断の材料", page)
+        self.assertIn("アップデート間隔", page)
+        self.assertIn("差は+10日", page)

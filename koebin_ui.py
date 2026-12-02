@@ -1503,7 +1503,7 @@ class App:
                     if rhythm["material"]:
                         iv = rhythm["intervals_days"]
                         parts.append(
-                            "<p>アップデート間隔：{}日（直近は{}日、それまでの平均は{}日、差は{:+}日）</p>".format(
+                            "<p>アップデート間隔：{}日（直近は{}日、それまでの平均は{}日、差は{}日）</p>".format(
                                 "、".join("{:g}".format(v) for v in iv),
                                 "{:g}".format(rhythm["latest_interval_days"]),
                                 "{:g}".format(rhythm["mean_prev_interval_days"]),
