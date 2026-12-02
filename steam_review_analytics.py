@@ -2107,8 +2107,6 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
 
 
 # ---------------------------------------------------------------- 市場観測
@@ -2611,3 +2609,6 @@ def update_rhythm(store, appid, now=None, config=None):
         "mean_prev_interval_days": mean_prev,
         "deviation_days": deviation,
     }
+
+if __name__ == "__main__":
+    raise SystemExit(main())

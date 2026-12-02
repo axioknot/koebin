@@ -205,3 +205,22 @@ class SaleRankDirectionTest(unittest.TestCase):
         self.assertEqual(during["rank_first"], 1)
         self.assertEqual(during["rank_last"], 2)
         store.close()
+
+
+class DigestCliDirectRunTest(unittest.TestCase):
+    def test_digest_cli_runs_as_script(self):
+        import subprocess, sys, tempfile, os, json
+        d = tempfile.mkdtemp()
+        store = ReviewStore(os.path.join(d, "r.db"))
+        store.record_snapshot("100", ts=T0, total_reviews=10, total_positive=9)
+        store.record_snapshot("100", ts=T0 + 8 * DAY, total_reviews=12, total_positive=10)
+        store.close()
+        cfg = {"app_ids": [100], "analytics": {"db_file": os.path.join(d, "r.db")}}
+        cfg_path = os.path.join(d, "config.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "steam_review_analytics.py")
+        proc = subprocess.run([sys.executable, script, "--config", cfg_path, "digest", "--dry-run"],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
+        self.assertNotIn("NameError", proc.stderr)
