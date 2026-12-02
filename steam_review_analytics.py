@@ -2487,7 +2487,7 @@ def _window_stats_from_snapshots(store, appid, start, end):
             players_avg = stats["avg"]
     rank_first = None
     rank_last = None
-    for gen in store.chart_generations():
+    for gen in sorted(store.chart_generations()):
         if start <= gen < end:
             chart = store.chart_at(gen)
             if str(appid) in chart:

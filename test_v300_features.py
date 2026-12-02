@@ -183,3 +183,25 @@ class DigestWeeklyChangesTest(unittest.TestCase):
         s.record_itchio_snapshot("g1", "自作ゲーム", 250, 30, 4, ts=self.now - DAY)
         text = build_digest_text(self.store, self.app, "星屑ドリフト", now=self.now, config={"app_ids": [300]})
         self.assertIn("itch.io「自作ゲーム」：閲覧 +150、ダウンロード +20、購入 +3", text)
+
+
+class SaleRankDirectionTest(unittest.TestCase):
+    def test_rank_first_last_are_chronological(self):
+        import tempfile, os
+        d = tempfile.mkdtemp()
+        store = ReviewStore(os.path.join(d, "r.db"))
+        app = "100"
+        start = T0 + 10 * DAY
+        end = start + 4 * DAY
+        store.upsert_event(app, "sale-{}-start".format(start), "セール開始（-50%）", start, source="sale")
+        store.upsert_event(app, "sale-{}-end".format(end), "セール終了", end, source="sale")
+        store.record_snapshot(app, ts=start, total_reviews=100, total_positive=80)
+        store.record_snapshot(app, ts=end - DAY, total_reviews=120, total_positive=90)
+        # chronological: rank 1 at start+1d, then rank 2 at start+2d
+        store.record_chart([100, 200], ts=start + DAY)
+        store.record_chart([200, 100], ts=start + 2 * DAY)
+        result = sale_correspondence(store, app, now=end + DAY)
+        during = result["sales"][0]["during"]
+        self.assertEqual(during["rank_first"], 1)
+        self.assertEqual(during["rank_last"], 2)
+        store.close()
