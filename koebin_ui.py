@@ -40,6 +40,7 @@ from steam_review_notifier import (
     validate_config,
 )
 from steam_review_analytics import (
+    _display_name,
     backfill_history,
     build_digest_text,
     cross_title_summary,
@@ -48,7 +49,9 @@ from steam_review_analytics import (
     export_snapshots_csv,
     market_overview,
     open_store,
+    sale_correspondence,
     snapshot_series,
+    update_rhythm,
     weekly_changes,
 )
 
@@ -1429,6 +1432,112 @@ class App:
             )
         finally:
             store2.close()
+        # 06 DECISION（判断の材料）
+        parts.append(
+            '<section><h2><span class="no">06</span><span class="en">DECISION</span>判断の材料</h2>'
+        )
+        store3 = self.store_if_exists(config)
+        if store3 is None:
+            parts.append(
+                '<p class="note">履歴用DBがまだありません。チェックが動くと記録が貯まります。</p></section>'
+            )
+        else:
+            try:
+                market_ids3 = [
+                    str(a) for a in (config.get("market") or {}).get("app_ids", [])
+                ]
+                all_ids = list(app_ids) + [m for m in market_ids3 if m not in app_ids]
+                any_material = False
+                for aid in all_ids:
+                    name = _display_name(store3, aid) or "App {}".format(aid)
+                    sales = sale_correspondence(store3, aid)["sales"]
+                    rhythm = update_rhythm(store3, aid, config=config)
+                    if not sales and not rhythm["material"]:
+                        continue
+                    any_material = True
+                    parts.append("<h3>{}</h3>".format(esc(name)))
+                    for s in sales:
+                        def _cell(st, key, fmt):
+                            if st is None or st.get(key) is None:
+                                return "—"
+                            return fmt(st[key])
+                        rows = []
+                        for label, st in (
+                            ("前", s["before"]),
+                            ("期間中", s["during"]),
+                            ("後", s["after"]),
+                        ):
+                            if label == "後" and s["ongoing"]:
+                                continue
+                            rank_txt = "—"
+                            if st is not None and st.get("rank_last") is not None:
+                                rank_txt = "{} 位".format(st["rank_last"])
+                                if st.get("rank_first") is not None and st["rank_first"] != st["rank_last"]:
+                                    rank_txt = "{} → {} 位".format(st["rank_first"], st["rank_last"])
+                            rows.append(
+                                "<tr><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>".format(
+                                    label,
+                                    _cell(st, "total_delta", lambda v: "{:+}".format(v)),
+                                    _cell(st, "up_ratio", lambda v: "{:.0f}%".format(v * 100)),
+                                    _cell(st, "players_avg", lambda v: "{:,.0f}".format(v)),
+                                    rank_txt,
+                                )
+                            )
+                        start_d = datetime.fromtimestamp(s["start_ts"]).strftime("%Y/%m/%d")
+                        end_d = (
+                            "継続中"
+                            if s["ongoing"]
+                            else datetime.fromtimestamp(s["end_ts"]).strftime("%Y/%m/%d")
+                        )
+                        disc = "（-{}%）".format(s["discount"]) if s["discount"] else ""
+                        parts.append(
+                            "<p>セール {} 〜 {}{}（前後は{}日で比べます）</p>".format(
+                                start_d, end_d, disc, s["span_days"]
+                            )
+                        )
+                        parts.append(
+                            "<table><tr><th>区間</th><th class=\"num\">レビュー総数の増分</th><th class=\"num\">好評率</th><th class=\"num\">同時プレイヤー平均</th><th>順位</th></tr>{}</table>".format(
+                                "".join(rows)
+                            )
+                        )
+                    if rhythm["material"]:
+                        iv = rhythm["intervals_days"]
+                        parts.append(
+                            "<p>アップデート間隔：{}日（直近は{}日、それまでの平均は{}日、差は{:+}日）</p>".format(
+                                "、".join("{:g}".format(v) for v in iv),
+                                "{:g}".format(rhythm["latest_interval_days"]),
+                                "{:g}".format(rhythm["mean_prev_interval_days"]),
+                                "{:+g}".format(rhythm["deviation_days"]),
+                            )
+                        )
+                        uitems = []
+                        for u in rhythm["updates"]:
+                            when = datetime.fromtimestamp(u["ts"]).strftime("%m/%d")
+                            rb = (
+                                "{:.0f}%".format(u["rate_before"] * 100)
+                                if u["rate_before"] is not None
+                                else "—"
+                            )
+                            ra = (
+                                "{:.0f}%".format(u["rate_after"] * 100)
+                                if u["rate_after"] is not None
+                                else "—"
+                            )
+                            uitems.append(
+                                "<li>{}「{}」：好評率 前 {} → 後 {}</li>".format(
+                                    when, esc(u["title"]), rb, ra
+                                )
+                            )
+                        parts.append("<ul>{}</ul>".format("".join(uitems)))
+                if not any_material:
+                    parts.append(
+                        '<p class="note">判断の材料になる記録はまだありません。</p>'
+                    )
+                parts.append(
+                    '<p class="note">セールの前後の区間は、セールの長さと同じ日数（最長14日）で比べます。数字は手元の記録の集計で、因果を示すものではありません。</p></section>'
+                )
+            finally:
+                store3.close()
         parts.append(self.footer())
         return self.layout("分析", "".join(parts))
 

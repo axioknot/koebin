@@ -2365,3 +2365,163 @@ def weekly_changes(store, app_ids, market_ids, now=None, days=7, config=None):
         "itchio": itchio,
         "no_material": no_material,
     }
+
+
+def _window_stats_from_snapshots(store, appid, start, end):
+    """[start, end) の窓のスナップショット集計（v3.0 第1段用）。
+
+    総数の増分は、窓の中の最初と最後のスナップショットの総数の差
+    （総数が入った点が2つ以上ある場合だけ）。好評率は窓の最後の
+    スナップショットの値。同時プレイヤー数は、スナップショットの
+    player_count の平均（無ければ player_counts の観測の平均）。
+    順位は、窓の中の最初と最後の世代での順位。材料が無ければ None。
+    """
+    snaps = [
+        s
+        for s in store.iter_snapshots(appid)
+        if s.get("ts") is not None and start <= s["ts"] < end
+    ]
+    if not snaps:
+        return None
+    totals = [s for s in snaps if s.get("total_reviews") is not None]
+    total_delta = None
+    if len(totals) >= 2:
+        total_delta = totals[-1]["total_reviews"] - totals[0]["total_reviews"]
+    up_ratio = None
+    last = totals[-1] if totals else None
+    if last is not None and last.get("total_positive") is not None and last["total_reviews"]:
+        up_ratio = last["total_positive"] / last["total_reviews"]
+    players = [s["player_count"] for s in snaps if s.get("player_count") is not None]
+    players_avg = None
+    if players:
+        players_avg = sum(players) / len(players)
+    else:
+        stats = store.player_count_stats(appid, start, end)
+        if stats is not None:
+            players_avg = stats["avg"]
+    rank_first = None
+    rank_last = None
+    for gen in store.chart_generations():
+        if start <= gen < end:
+            chart = store.chart_at(gen)
+            if str(appid) in chart:
+                if rank_first is None:
+                    rank_first = chart[str(appid)]
+                rank_last = chart[str(appid)]
+    return {
+        "total_delta": total_delta,
+        "up_ratio": up_ratio,
+        "players_avg": players_avg,
+        "rank_first": rank_first,
+        "rank_last": rank_last,
+    }
+
+
+def sale_correspondence(store, appid, now=None):
+    """v3.0 第1段：記録されたセールの前・期間中・後の対応表の材料を返す。
+
+    セールは出来事（source="sale"、event_id が sale-<時刻>-start / -end）
+    の組で数える。終了が無い開始は進行中として、後の区間は作らない。
+    前後の区間の長さはセールの実期間と同じ（最短1日・最長14日）。
+    セールが無ければ sales は空。
+    """
+    now = int(now if now is not None else time.time())
+    events = [
+        e
+        for e in store.list_events(appid)
+        if e.get("source") == "sale" and e.get("event_ts")
+    ]
+    events.sort(key=lambda e: e["event_ts"])
+    sales = []
+    pending_start = None
+    pairs = []
+    for e in events:
+        eid = str(e.get("event_id") or "")
+        if eid.endswith("-start"):
+            if pending_start is not None:
+                pairs.append((pending_start, None))
+            pending_start = e
+        elif eid.endswith("-end"):
+            if pending_start is not None:
+                pairs.append((pending_start, e))
+                pending_start = None
+    if pending_start is not None:
+        pairs.append((pending_start, None))
+    for start_ev, end_ev in pairs:
+        start_ts = int(start_ev["event_ts"])
+        ongoing = end_ev is None
+        end_ts = int(end_ev["event_ts"]) if end_ev is not None else now
+        duration = max(end_ts - start_ts, 0)
+        span = min(max(duration, DAY), 14 * DAY)
+        discount = None
+        m = re.search(r"-(\d+)%", start_ev.get("title") or "")
+        if m:
+            discount = int(m.group(1))
+        sales.append(
+            {
+                "start_ts": start_ts,
+                "end_ts": end_ts,
+                "ongoing": ongoing,
+                "discount": discount,
+                "span_days": span // DAY,
+                "before": _window_stats_from_snapshots(store, appid, start_ts - span, start_ts),
+                "during": _window_stats_from_snapshots(store, appid, start_ts, end_ts if not ongoing else now),
+                "after": None
+                if ongoing
+                else _window_stats_from_snapshots(store, appid, end_ts, end_ts + span),
+            }
+        )
+    return {"sales": sales}
+
+
+def update_rhythm(store, appid, now=None, config=None):
+    """v3.0 第1段：アップデート間隔と、各更新の前後7日の好評率を返す。
+
+    更新にあたる出来事の選別は is_event_candidate（製品の出来事候補と
+    同じ条件）で、セールの出来事は除く。間隔が2回分に満たない場合は
+    material=False（材料なし）。
+    """
+    now = int(now if now is not None else time.time())
+    analytics_cfg = (config or {}).get("analytics", {}) or {}
+    ev_cfg = analytics_cfg.get("events")
+    events = [
+        e
+        for e in store.list_events(appid)
+        if e.get("source") != "sale"
+        and e.get("event_ts")
+        and is_event_candidate(e.get("title") or "", ev_cfg)
+    ]
+    events.sort(key=lambda e: e["event_ts"])
+    updates = []
+    for e in events:
+        ts = int(e["event_ts"])
+        before = window_stats(store.reviews_between(appid, ts - 7 * DAY, ts))
+        after = window_stats(store.reviews_between(appid, ts, min(ts + 7 * DAY, now)))
+        updates.append(
+            {
+                "ts": ts,
+                "title": e.get("title") or "",
+                "rate_before": before["up_ratio"],
+                "rate_after": after["up_ratio"],
+            }
+        )
+    intervals = [
+        round((updates[i + 1]["ts"] - updates[i]["ts"]) / DAY, 1)
+        for i in range(len(updates) - 1)
+    ]
+    material = len(intervals) >= 2
+    latest = intervals[-1] if intervals else None
+    mean_prev = None
+    deviation = None
+    if material:
+        prev = intervals[:-1]
+        mean_prev = round(sum(prev) / len(prev), 1)
+        deviation = round(latest - mean_prev, 1)
+    return {
+        "updates": updates,
+        "intervals_days": intervals,
+        "material": material,
+        "latest_interval_days": latest,
+        "mean_prev_interval_days": mean_prev,
+        "deviation_days": deviation,
+    }
