@@ -222,12 +222,12 @@ class SurgeLanguageDeltaTest(unittest.TestCase):
         for i in range(5):
             recent.append(make_review(
                 "r-sc{}".format(i), hours_offset=2, voted_up=False,
-                language="schinese", text="差评{}".format(i),
+                language="schinese", text="更新后闪退{}".format(i),
             ))
         for i in range(2):
             recent.append(make_review(
                 "r-en{}".format(i), hours_offset=2, voted_up=False,
-                language="english", text="bad {}".format(i),
+                language="english", text="bad crash {}".format(i),
             ))
         for i in range(3):
             recent.append(make_review(

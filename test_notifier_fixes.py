@@ -309,6 +309,8 @@ class BackfillTest(unittest.TestCase):
         for i in range(10):
             r = _backfill_review("new{}".format(i), NOW - 3 * 3600)
             r["voted_up"] = i >= 7
+            if i < 7:
+                r["review"] = "バグで遊べない{}".format(i)
             recent.append(r)
         self.store.upsert_reviews("999", recent, now=NOW)
         self.assertIsNotNone(evaluate_surge(self.store, "999", now=NOW))

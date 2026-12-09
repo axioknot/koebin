@@ -43,7 +43,9 @@
       "min_recent_negatives": 3,
       "ratio_delta": 0.2,
       "ratio_floor": 0.3,
-      "cooldown_hours": 24
+      "cooldown_hours": 24,
+      "topic_concentration_min": 0.4,
+      "baseline_min_coverage": 0.5
     },
     "fatal_alerts": {
       "enabled": false,

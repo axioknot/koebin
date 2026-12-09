@@ -108,6 +108,8 @@ DEFAULT_SURGE = {
     "ratio_delta": 0.20,        # ベースラインの低評価率をどれだけ上回ったら急増とするか
     "ratio_floor": 0.30,        # 直近の低評価率の絶対的な下限（これ未満では鳴らさない）
     "cooldown_hours": 24,       # 同じタイトルへの再アラート抑制時間
+    "topic_concentration_min": 0.4,  # 裏づけ条件：直近の低評価の中で最大の論点が占める割合の下限（0で無効）
+    "baseline_min_coverage": 0.5,    # ベースライン期間のうち記録がある割合の下限（未満なら判定を保留）
 }
 
 
@@ -163,6 +165,8 @@ DEFAULT_TOPICS = {
             "AI生成", "生成AI", "AIイラスト", "AIアート", "AI音楽", "AI素材",
             "ai-generated", "ai generated", "ai art", "ai slop",
             "generative", "genai", "ai usage",
+            "ai music", "ai voice", "ai voices", "ai soundtrack", "ai song",
+            "ai songs", "ai assets", "ai artwork", "ai sprites", "ai images",
             "人工智能生成",
         ],
         "オンライン": [
@@ -173,10 +177,10 @@ DEFAULT_TOPICS = {
         ],
         "バグ": [
             "バグ", "不具合", "クラッシュ", "フリーズ", "強制終了",
-            "ソフトロック", "進行不能", "黒画面",
+            "ソフトロック", "進行不能", "黒画面", "セーブが消",
             "bug", "crash", "glitch", "buggy", "softlock", "soft lock",
             "soft locking", "soft-lock", "hitbox",
-            "black screen",
+            "black screen", "corrupt", "deleted my save",
             "闪退", "卡死", "漏洞", "黑屏", "卡住",
         ],
         "難易度": [
@@ -184,13 +188,16 @@ DEFAULT_TOPICS = {
             "バランス調整", "理不尽",
             "difficulty", "too hard", "too easy", "too difficult", "unbalanced",
             "unfair",
-            "难度", "太难", "太简单", "打不过", "过不去",
+            "no challenge", "not challenging", "not challenged",
+            "not being challenged", "does not challenge",
+            "难度", "太难", "太简单", "打不过", "过不去", "太難", "太簡單",
         ],
         "ローカライズ": [
             "翻訳", "誤訳", "日本語訳", "機械翻訳", "日本語化", "日本語対応",
             "未翻訳", "文字化け",
             "translation", "localization", "machine translation",
             "翻译", "机翻", "本地化", "汉化", "官中", "中文没了", "中文",
+            "翻譯", "漢化",
             "英文", "语言",
         ],
         "操作性": [
@@ -214,9 +221,10 @@ DEFAULT_TOPICS = {
         ],
         "設計": [
             "つまらない", "退屈", "単調", "作業感", "作業ゲー", "繰り返し",
-            "マンネリ", "運ゲー", "面白くない",
+            "マンネリ", "運ゲー", "面白くない", "おもんない",
             "boring", "repetitive", "grind", "grindy", "tedious", "gameplay",
             "单调", "无聊", "重复", "枯燥", "玩法",
+            "單調", "無聊", "重複", "光污染",
         ],
     },
 }
@@ -1284,7 +1292,30 @@ def event_comparison(store, appid, event_id=None, now=None, days=7, config=None)
     }
 
 
-def evaluate_surge(store, appid, cfg=None, now=None):
+def surge_hold_reason(store, appid, cfg=None, now=None):
+    """急増判定を保留している理由を返す（保留でなければ None）。
+
+    ベースライン期間（直近の窓を含まない過去 baseline_days 日）のうち、
+    実際にレビュー記録がある期間の割合が baseline_min_coverage に満たない
+    間は「accumulating」（蓄積中）として判定を保留する。記録がある期間は、
+    ベースライン内の最古のレビューの投稿時刻から窓の終わりまでで測る。
+    """
+    cfg = {**DEFAULT_SURGE, **(cfg or {})}
+    now = int(now if now is not None else time.time())
+    recent_start = now - int(cfg["recent_hours"]) * 3600
+    baseline_start = recent_start - int(cfg["baseline_days"]) * DAY
+    baseline = store.reviews_between(appid, baseline_start, recent_start)
+    if not baseline:
+        return "accumulating"
+    oldest = min(int(r.get("timestamp_created", 0) or 0) for r in baseline)
+    span = int(cfg["baseline_days"]) * DAY
+    coverage = (recent_start - oldest) / span if span else 0.0
+    if coverage < float(cfg["baseline_min_coverage"]):
+        return "accumulating"
+    return None
+
+
+def evaluate_surge(store, appid, cfg=None, now=None, topics_cfg=None):
     """急増判定。アラートすべきなら根拠の辞書を、そうでなければ None を返す。
 
     判定式（すべて満たしたときだけアラート）:
@@ -1292,8 +1323,12 @@ def evaluate_surge(store, appid, cfg=None, now=None):
       recent_neg   >= min_recent_negatives
       recent_neg_ratio >= baseline_neg_ratio + ratio_delta
       recent_neg_ratio >= ratio_floor
+      topic_concentration >= topic_concentration_min（裏づけ条件。0で無効）
     ベースラインは直近の窓を含まない過去 baseline_days 日。
     ベースラインのレビューが0件なら「データ不足」として判定しない。
+    ベースラインの記録が浅い間は判定を保留する（surge_hold_reason）。
+    裏づけ条件の集中度は、直近の窓の低評価を論点辞書で数え、最大の論点の
+    低評価件数が低評価全体に占める割合で測る（週次ダイジェストと同じ部品）。
     """
     cfg = {**DEFAULT_SURGE, **(cfg or {})}
     now = int(now if now is not None else time.time())
@@ -1304,17 +1339,33 @@ def evaluate_surge(store, appid, cfg=None, now=None):
     baseline = store.reviews_between(appid, baseline_start, recent_start)
     if not baseline:
         return None
+    if surge_hold_reason(store, appid, cfg, now=now) is not None:
+        return None
     r = window_stats(recent)
     b = window_stats(baseline)
     if r["total"] == 0:
         return None
     recent_neg_ratio = r["down"] / r["total"]
     baseline_neg_ratio = b["down"] / b["total"]
+    # 裏づけ条件：低評価の論点の集中度
+    concentration = None
+    top_topic = None
+    top_topic_down = 0
+    min_concentration = float(cfg["topic_concentration_min"])
+    if min_concentration > 0:
+        topics = resolve_topic_dict(topics_cfg, appid)
+        counts = count_topics(recent, topics)
+        for name, c in counts.items():
+            if c["down"] > top_topic_down:
+                top_topic_down = c["down"]
+                top_topic = name
+        concentration = (top_topic_down / r["down"]) if r["down"] else 0.0
     if (
         r["total"] >= int(cfg["min_recent_reviews"])
         and r["down"] >= int(cfg["min_recent_negatives"])
         and recent_neg_ratio >= baseline_neg_ratio + float(cfg["ratio_delta"])
         and recent_neg_ratio >= float(cfg["ratio_floor"])
+        and (min_concentration <= 0 or (concentration or 0.0) >= min_concentration)
     ):
         return {
             "recent": r,
@@ -1323,6 +1374,9 @@ def evaluate_surge(store, appid, cfg=None, now=None):
             "baseline_neg_ratio": baseline_neg_ratio,
             "recent_start": recent_start,
             "cfg": cfg,
+            "topic_concentration": concentration,
+            "top_topic": top_topic,
+            "top_topic_down": top_topic_down,
         }
     return None
 
@@ -1346,6 +1400,15 @@ def format_surge_text(appid, app_name, result):
             result["baseline"]["down"],
         )
     )
+    if result.get("topic_concentration") is not None and result.get("top_topic"):
+        lines.append(
+            "低評価の集中：論点「{}」が低評価{}件中{}件（{:.0f}%）".format(
+                result["top_topic"],
+                r["down"],
+                result["top_topic_down"],
+                result["topic_concentration"] * 100,
+            )
+        )
     # 言語別の増加内訳（低評価のみ。平常時の同言語の件数を窓の長さで割り付けた期待値との差）
     scale = (
         cfg["recent_hours"] / (cfg["baseline_days"] * 24.0)
@@ -1401,7 +1464,9 @@ def evaluate_and_alert(store, config, appid, app_name, notify, now=None):
                 return False
         except ValueError:
             pass
-    result = evaluate_surge(store, appid, cfg, now=now)
+    result = evaluate_surge(
+        store, appid, cfg, now=now, topics_cfg=analytics_cfg.get("topics")
+    )
     if result is None:
         return False
     name = app_name or store.get_app_name(appid) or "App {}".format(appid)
@@ -2101,7 +2166,13 @@ def main():
                 notify(build_digest_text(store, appid, name, config=config))
             else:
                 sent = evaluate_and_alert(store, config, appid, name, notify)
-                print("appid={}: {}".format(appid, "アラート送信" if sent else "急増なし"))
+                if sent:
+                    label = "アラート送信"
+                elif surge_hold_reason(store, appid, (config.get("analytics", {}) or {}).get("surge")) == "accumulating":
+                    label = "蓄積中（ベースラインの記録が不足）"
+                else:
+                    label = "急増なし"
+                print("appid={}: {}".format(appid, label))
     finally:
         store.close()
     return 0
