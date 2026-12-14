@@ -76,6 +76,40 @@ _ensure_utf8_stdio()
 
 DAY = 86400
 
+
+def normalize_app_id(value):
+    """App ID の表記を通常チェック側（validate_config）と同じ解釈で整数に直す。
+
+    受理する形は、整数そのものと、前後の空白を除いて数字だけの文字列
+    （先頭ゼロ付き・全角数字を含む。int() が読める数字ならよい）。
+    それ以外（数値でない文字列、bool、小数など）は None を返し、
+    呼び出し側は「正規化できない値」として扱う（通常チェック側では
+    エラー、分析側では従来どおり元の値のまま照合する）。
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        s = value.strip()
+        if s.isdigit():
+            try:
+                return int(s)
+            except ValueError:
+                return None
+    return None
+
+
+def canonical_app_id(value):
+    """App ID を DB のキー形（整数の10進文字列）にそろえる。
+
+    正規化できない値は従来どおり str(value) のまま返す（挙動を変えない）。
+    """
+    normalized = normalize_app_id(value)
+    if normalized is not None:
+        return str(normalized)
+    return str(value)
+
 # Steamの言語コード → 表示名（ダイジェスト用。未知のコードはそのまま表示する）
 LANGUAGE_NAMES = {
     "japanese": "日本語",
@@ -986,6 +1020,7 @@ def build_weekly_changes_lines(store, appid, now=None, days=7, config=None):
     （初期状態は有効）。1節の行数の上限は10行（設計値）。超えた分は
     「ほか N 件」として数だけ出す。
     """
+    appid = canonical_app_id(appid)
     analytics_cfg = (config or {}).get("analytics", {}) or {}
     digest_cfg = analytics_cfg.get("digest", {}) or {}
     if digest_cfg.get("weekly_changes", True) is False:
@@ -1057,6 +1092,7 @@ def build_weekly_changes_lines(store, appid, now=None, days=7, config=None):
 
 def build_digest_text(store, appid, app_name, now=None, days=7, config=None):
     """週次ダイジェストのテキストを生成する。"""
+    appid = canonical_app_id(appid)
     now = int(now if now is not None else time.time())
     cur_start = now - days * DAY
     prev_start = now - 2 * days * DAY
@@ -1160,6 +1196,7 @@ def cross_title_summary(store, app_ids, now=None, days=30, config=None):
     now = int(now if now is not None else time.time())
     analytics_cfg = (config or {}).get("analytics", {}) or {}
     topics_cfg = analytics_cfg.get("topics")
+    app_ids = [canonical_app_id(a) for a in app_ids]
     rows = []
     for appid in app_ids:
         if days:
@@ -1208,6 +1245,7 @@ def snapshot_series(store, appid):
     各要素は ts／total_reviews／up_ratio（好評率、総数が無いときは None）／
     player_count／discount_percent。記録が無い項目は None のまま返す。
     """
+    appid = canonical_app_id(appid)
     out = []
     for snap in store.iter_snapshots(appid):
         total = snap.get("total_reviews")
@@ -1235,6 +1273,7 @@ def event_comparison(store, appid, event_id=None, now=None, days=7, config=None)
     論点の内訳（前後の件数）、後ろの期間がまだそろっていないかどうか。
     イベントが無ければ None。
     """
+    appid = canonical_app_id(appid)
     now = int(now if now is not None else time.time())
     event = None
     if event_id is not None:
@@ -1301,6 +1340,9 @@ def surge_hold_reason(store, appid, cfg=None, now=None):
     ベースライン内の最古のレビューの投稿時刻から窓の終わりまでで測る。
     """
     cfg = {**DEFAULT_SURGE, **(cfg or {})}
+    normalized = normalize_app_id(appid)
+    if normalized is not None:
+        appid = normalized
     now = int(now if now is not None else time.time())
     recent_start = now - int(cfg["recent_hours"]) * 3600
     baseline_start = recent_start - int(cfg["baseline_days"]) * DAY
@@ -1331,6 +1373,9 @@ def evaluate_surge(store, appid, cfg=None, now=None, topics_cfg=None):
     低評価件数が低評価全体に占める割合で測る（週次ダイジェストと同じ部品）。
     """
     cfg = {**DEFAULT_SURGE, **(cfg or {})}
+    normalized = normalize_app_id(appid)
+    if normalized is not None:
+        appid = normalized
     now = int(now if now is not None else time.time())
     recent_start = now - int(cfg["recent_hours"]) * 3600
     baseline_start = recent_start - int(cfg["baseline_days"]) * DAY
@@ -1347,18 +1392,21 @@ def evaluate_surge(store, appid, cfg=None, now=None, topics_cfg=None):
         return None
     recent_neg_ratio = r["down"] / r["total"]
     baseline_neg_ratio = b["down"] / b["total"]
-    # 裏づけ条件：低評価の論点の集中度
+    # 裏づけ条件：低評価の論点の集中度。判定条件として使っていない設定
+    # （topic_concentration_min=0）でも、通知文へ根拠の内訳として併記する
+    # ため常に測る。論点に1件も当たらなければ top_topic は None のままに
+    # なり、通知文にも集中度の行は出ない（従来の安全な挙動を保つ）。
     concentration = None
     top_topic = None
     top_topic_down = 0
     min_concentration = float(cfg["topic_concentration_min"])
-    if min_concentration > 0:
-        topics = resolve_topic_dict(topics_cfg, appid)
-        counts = count_topics(recent, topics)
-        for name, c in counts.items():
-            if c["down"] > top_topic_down:
-                top_topic_down = c["down"]
-                top_topic = name
+    topics = resolve_topic_dict(topics_cfg, appid)
+    counts = count_topics(recent, topics)
+    for name, c in counts.items():
+        if c["down"] > top_topic_down:
+            top_topic_down = c["down"]
+            top_topic = name
+    if top_topic is not None:
         concentration = (top_topic_down / r["down"]) if r["down"] else 0.0
     if (
         r["total"] >= int(cfg["min_recent_reviews"])
@@ -1454,6 +1502,9 @@ def evaluate_and_alert(store, config, appid, app_name, notify, now=None):
     通知ツール（steam_review_notifier.check_once）から呼ばれる。
     """
     now = int(now if now is not None else time.time())
+    normalized = normalize_app_id(appid)
+    if normalized is not None:
+        appid = normalized
     analytics_cfg = config.get("analytics", {}) or {}
     cfg = {**DEFAULT_SURGE, **(analytics_cfg.get("surge", {}) or {})}
     key = "surge_last_alert:{}".format(appid)
@@ -1515,6 +1566,8 @@ def export_reviews_csv(store, output_path, app_ids=None):
     """
     if app_ids is None:
         app_ids = store.review_appids()
+    else:
+        app_ids = [canonical_app_id(a) for a in app_ids]
     count = 0
     with open(output_path, "w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
@@ -1540,6 +1593,8 @@ def export_snapshots_csv(store, output_path, app_ids=None):
     """
     if app_ids is None:
         app_ids = store.snapshot_appids()
+    else:
+        app_ids = [canonical_app_id(a) for a in app_ids]
     count = 0
     with open(output_path, "w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
@@ -1563,7 +1618,7 @@ def export_snapshots_csv(store, output_path, app_ids=None):
 def _csv_data_rows(store, app_ids):
     """CSV のデータ行を順に返す（見出しは含まない）。書き出し先の違いを吸収する。"""
     for appid in app_ids:
-        appid = str(appid)
+        appid = canonical_app_id(appid)
         app_name = store.get_app_name(appid) or ""
         for r in store.all_reviews(appid):
             yield [
@@ -1657,6 +1712,7 @@ def build_player_lines(store, appid, now=None, days=7, cfg=None):
 
     記録は「取得した時点の点」の集まりであり、欠けた時間帯の値は分からない。
     """
+    appid = canonical_app_id(appid)
     merged = {**DEFAULT_PLAYERS, **(cfg or {})}
     if not merged.get("enabled", True):
         return []
@@ -1992,7 +2048,7 @@ def main():
     if args.command in ("sync-events", "events", "add-event", "remove-event"):
         store = open_store(config, config_path.parent)
         try:
-            app_ids = [str(a) for a in config.get("app_ids", [])]
+            app_ids = [canonical_app_id(a) for a in config.get("app_ids", [])]
             if args.command == "sync-events":
                 events_cfg = (config.get("analytics", {}) or {}).get("events")
                 feed_count = int(
@@ -2032,13 +2088,13 @@ def main():
                 except ValueError:
                     print("--date は YYYY-MM-DD で指定してください", file=sys.stderr)
                     return 1
-                event_id = add_manual_event(store, str(args.appid), args.title, ts)
+                event_id = add_manual_event(store, canonical_app_id(args.appid), args.title, ts)
                 print("登録しました: {}".format(event_id))
             else:  # remove-event
                 if not args.appid or not args.event_id:
                     print("remove-event には --appid, --event-id が必要です", file=sys.stderr)
                     return 1
-                ok = store.delete_event(str(args.appid), args.event_id)
+                ok = store.delete_event(canonical_app_id(args.appid), args.event_id)
                 print("削除しました" if ok else "該当するイベントがありませんでした")
         finally:
             store.close()
@@ -2048,9 +2104,9 @@ def main():
         store = open_store(config, config_path.parent)
         try:
             if args.appid:
-                app_ids = [str(args.appid)]
+                app_ids = [canonical_app_id(args.appid)]
             else:
-                app_ids = [str(a) for a in config.get("app_ids", [])] or None
+                app_ids = [canonical_app_id(a) for a in config.get("app_ids", [])] or None
             output = Path(args.output) if args.output else (
                 config_path.parent / "koebin-reviews.csv")
             count = export_reviews_csv(store, output, app_ids=app_ids)
@@ -2063,9 +2119,9 @@ def main():
         store = open_store(config, config_path.parent)
         try:
             if args.appid:
-                app_ids = [str(args.appid)]
+                app_ids = [canonical_app_id(args.appid)]
             else:
-                app_ids = [str(a) for a in config.get("app_ids", [])] or None
+                app_ids = [canonical_app_id(a) for a in config.get("app_ids", [])] or None
             output = Path(args.output) if args.output else (
                 config_path.parent / "koebin-snapshots.csv")
             count = export_snapshots_csv(store, output, app_ids=app_ids)
@@ -2094,7 +2150,7 @@ def main():
                 )
 
             for appid in config.get("app_ids", []):
-                appid = str(appid)
+                appid = canonical_app_id(appid)
                 key = "backfill:{}".format(appid)
                 if not args.force and store.get_meta(key) is not None:
                     print("appid={}: 実施済みのためスキップしました（--force で再実行）".format(appid))
@@ -2123,7 +2179,7 @@ def main():
                 print("月次集計の取り込みは無効化されています（analytics.histogram.enabled）")
                 return 0
             for appid in config.get("app_ids", []):
-                appid = str(appid)
+                appid = canonical_app_id(appid)
                 key = "histogram:{}".format(appid)
                 if not args.force and store.get_meta(key) is not None:
                     print("appid={}: 実施済みのためスキップしました（--force で再実行）".format(appid))
@@ -2157,7 +2213,7 @@ def main():
     store = open_store(config, config_path.parent)
     try:
         for appid in config.get("app_ids", []):
-            appid = str(appid)
+            appid = canonical_app_id(appid)
             name = store.get_app_name(appid)
             if not name:
                 name = fetch_app_name(appid)
@@ -2353,6 +2409,8 @@ def weekly_changes(store, app_ids, market_ids, now=None, days=7, config=None):
     """
     now = int(now if now is not None else time.time())
     start = now - days * DAY
+    app_ids = [canonical_app_id(a) for a in app_ids]
+    market_ids = [canonical_app_id(a) for a in market_ids]
 
     def _pair(appid):
         """(基準, 最新) のスナップショットの組。作れなければ (None, None)。"""
@@ -2580,6 +2638,7 @@ def sale_correspondence(store, appid, now=None):
     前後の区間の長さはセールの実期間と同じ（最短1日・最長14日）。
     セールが無ければ sales は空。
     """
+    appid = canonical_app_id(appid)
     now = int(now if now is not None else time.time())
     events = [
         e
@@ -2636,6 +2695,7 @@ def update_rhythm(store, appid, now=None, config=None):
     同じ条件）で、セールの出来事は除く。間隔が2回分に満たない場合は
     material=False（材料なし）。
     """
+    appid = canonical_app_id(appid)
     now = int(now if now is not None else time.time())
     analytics_cfg = (config or {}).get("analytics", {}) or {}
     ev_cfg = analytics_cfg.get("events")

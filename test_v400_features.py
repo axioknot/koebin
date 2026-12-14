@@ -103,6 +103,9 @@ class SurgeCorroborationTest(unittest.TestCase):
 
     def test_concentration_zero_restores_legacy_behavior(self):
         # topic_concentration_min=0 では裏づけ条件が無効になり、分散でも鳴る
+        # （v4.1.0 の M2 で、集中度は判定に使わない設定でも通知文の内訳用に
+        # 測るようになったため、None でなく実測値が入る。鳴るかどうかという
+        # 主張は従来どおり）
         self._baseline("legacy")
         self._recent("legacy", [
             "バグで落ちる", "クラッシュする", "難しすぎる", "価格が高い",
@@ -112,7 +115,7 @@ class SurgeCorroborationTest(unittest.TestCase):
             self.store, "legacy", cfg={"topic_concentration_min": 0}, now=NOW
         )
         self.assertIsNotNone(result)
-        self.assertIsNone(result["topic_concentration"])
+        self.assertAlmostEqual(result["topic_concentration"], 0.25)
 
     def test_shallow_baseline_is_held(self):
         # 蓄積が浅い（ベースラインの記録が直近3日分だけ）間は判定を保留する

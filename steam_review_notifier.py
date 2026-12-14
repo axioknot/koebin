@@ -280,6 +280,7 @@ try:
         evaluate_and_alert,
         import_review_histogram,
         match_fatal_keyword,
+        normalize_app_id,
         open_store,
         sync_feed_events,
     )
@@ -291,8 +292,29 @@ except Exception:
     evaluate_and_alert = None
     import_review_histogram = None
     match_fatal_keyword = None
+    normalize_app_id = None
     open_store = None
     sync_feed_events = None
+
+
+def _normalize_app_id(value):
+    """App ID の表記ゆれを整数に直す（解釈の正本は分析層の normalize_app_id）。
+
+    分析層が無い環境でも通知が単体で動くよう、同じ解釈のフォールバックを
+    ここにも持つ。正規化できない値は None。
+    """
+    if normalize_app_id is not None:
+        return normalize_app_id(value)
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
 
 
 def http_get_json(url, params):
@@ -1431,7 +1453,8 @@ def check_once(config, state_path, notify, store=None):
     pending = state.setdefault(PENDING_KEY, {})
 
     for appid in config.get("app_ids", []):
-        appid = str(appid)
+        normalized = _normalize_app_id(appid)
+        appid = str(normalized) if normalized is not None else str(appid)
         is_baseline = appid not in state
         known_ids = None if is_baseline else set(state.get(appid, []))
         try:
@@ -1560,14 +1583,11 @@ def validate_config(config):
     else:
         normalized = []
         for v in app_ids:
-            if isinstance(v, bool):
+            n = _normalize_app_id(v)
+            if n is None:
                 errors.append("app_ids: {!r} は数値ではありません".format(v))
-            elif isinstance(v, int):
-                normalized.append(v)
-            elif isinstance(v, str) and v.strip().isdigit():
-                normalized.append(int(v.strip()))
             else:
-                errors.append("app_ids: {!r} は数値ではありません".format(v))
+                normalized.append(n)
         if len(normalized) == len(app_ids):
             config["app_ids"] = normalized
 
